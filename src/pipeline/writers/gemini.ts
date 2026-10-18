@@ -17,6 +17,8 @@ const ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
 /** The Interactions API response, narrowed to the parts this file reads. */
 type Interaction = {
+  /** `incomplete` means the interaction spent its whole token budget. */
+  status?: string;
   steps?: {
     type?: string;
     content?: {
@@ -72,14 +74,34 @@ type CallOpts = {
   maxTokens: number;
   search?: boolean;
   schema?: object;
+  thinking?: "minimal" | "low" | "medium" | "high";
 };
+
+// `max_output_tokens` is one budget for thinking and output together, so a
+// 3500-4500 word piece - ~8k tokens of JSON - competes with however much the
+// model decides to think. Overrunning it truncates the response mid-object,
+// and under a response schema the server then fails to parse its own output
+// and returns a 400 instead of handing back what it has. So: the whole budget
+// the model allows, and a thinking level that leaves most of it for prose.
+// The piece is written from a dossier the previous call already assembled,
+// which is the part that needed the reasoning.
+const WRITE_TOKENS = 65_000;
+const WRITE_THINKING = "low";
+
+/** The 400 the API returns for output it could not parse, which it asks us to retry. */
+function isUnparseableJson(err: unknown): boolean {
+  return err instanceof Error && /invalid JSON syntax/i.test(err.message);
+}
 
 async function call(opts: CallOpts): Promise<Interaction> {
   const body: Record<string, unknown> = {
     model: env.geminiModel,
     system_instruction: opts.system,
     input: opts.input,
-    generation_config: { max_output_tokens: opts.maxTokens },
+    generation_config: {
+      max_output_tokens: opts.maxTokens,
+      ...(opts.thinking ? { thinking_level: opts.thinking } : {}),
+    },
   };
   if (opts.search) body.tools = [{ type: "google_search", search_types: ["web_search"] }];
   if (opts.schema) {
@@ -150,6 +172,8 @@ export async function write(book: BookRow): Promise<Written> {
     found = await call({ system: RESEARCH_SYSTEM, input: researchPrompt(book), maxTokens: 16000 });
   }
 
+  if (found.status === "incomplete") log.warn("research spent its whole budget - short dossier");
+
   const dossier = modelOutput(found);
   const searches = Object.values(found.usage?.tool_use ?? {}).reduce((a, b) => a + b, 0);
   log.info(
@@ -158,12 +182,32 @@ export async function write(book: BookRow): Promise<Written> {
       : "ungrounded research - links will be probed instead of vetted",
   );
 
-  const res = await call({
+  const writing: CallOpts = {
     system: WRITE_SYSTEM,
     input: writePrompt(book, dossier.text),
-    maxTokens: 32000,
+    maxTokens: WRITE_TOKENS,
+    thinking: WRITE_THINKING,
     schema: PIECE_SCHEMA,
-  });
+  };
+
+  let res: Interaction;
+  try {
+    res = await call(writing);
+  } catch (err) {
+    if (!isUnparseableJson(err)) throw err;
+    // The API asks for the retry itself, and asks for its message to be quoted
+    // back, so a second attempt is worth one call before the week is lost.
+    const message = err instanceof Error ? err.message : String(err);
+    log.warn(`gemini returned unparseable json, retrying once: ${message}`);
+    res = await call({
+      ...writing,
+      input: `${writing.input}\n\nA previous attempt failed with: ${message}\nReturn valid JSON matching the schema, closing every string, bracket and brace.`,
+    });
+  }
+
+  if (res.status === "incomplete") {
+    throw new Error(`writing spent its whole ${WRITE_TOKENS} token budget - the piece would be truncated`);
+  }
 
   const out = modelOutput(res);
   if (!out.text.trim()) throw new Error("gemini returned no model output");
