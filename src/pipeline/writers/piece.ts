@@ -53,22 +53,45 @@ export type Written = {
 // went wrong, and a stub is worse than no piece at all.
 export const MIN_WORDS = 1500;
 
-export const RESEARCH_SYSTEM = `You assemble the link dossier for a long-form book summary. You are not writing the summary.
+const DOSSIER_INTRO = `You assemble the link dossier for a long-form book summary. You are not writing the summary.`;
 
-Search the web for, in this order of priority:
-1. The book's central concepts and terms a reader would need explained - one authoritative explainer each.
+const DOSSIER_PRIORITIES = `1. The book's central concepts and terms a reader would need explained - one authoritative explainer each.
 2. Substantial reviews from the time of publication, and at least one critical or dissenting one.
 3. The primary sources, datasets, papers or archives the book is built on.
 4. The author: an interview, a lecture, or a talk where they state the argument themselves.
-5. Anything that has changed since publication - a retraction, a failed replication, a revised figure, a later edition's correction.
+5. Anything that has changed since publication - a retraction, a failed replication, a revised figure, a later edition's correction.`;
 
-Then write a dossier in plain text:
+const DOSSIER_FORMAT = `Then write a dossier in plain text:
 
 - One line per link: \`URL | title | kind | one clause on what it gives the reader\`, where kind is one of concept, context, review, author, primary-source, adaptation.
 - Then a short section headed CRITICAL RECEPTION: what the book was praised and attacked for, who attacked it, and on what grounds.
-- Then a short section headed DATED OR DISPUTED: specific claims in the book that have since been revised, with what replaced them.
+- Then a short section headed DATED OR DISPUTED: specific claims in the book that have since been revised, with what replaced them.`;
+
+export const RESEARCH_SYSTEM = `${DOSSIER_INTRO}
+
+Search the web for, in this order of priority:
+${DOSSIER_PRIORITIES}
+
+${DOSSIER_FORMAT}
 
 Only list a URL that appeared in a search result you actually received. Do not construct, guess or complete a URL. If you could not find something for a category, write that the category is empty rather than filling it.`;
+
+/**
+ * The same dossier, for a call with no search tool attached. It has to say so
+ * outright: handed RESEARCH_SYSTEM with nothing to search with, the model
+ * reaches for a tool that was never declared and the request dies as a
+ * malformed tool call before it writes anything.
+ */
+export const RECALL_SYSTEM = `${DOSSIER_INTRO}
+
+You have no search tool on this call. Do not attempt to search and do not call any tool - there are none. Work from what you already know about the book.
+
+Cover, in this order of priority:
+${DOSSIER_PRIORITIES}
+
+${DOSSIER_FORMAT}
+
+Only list a URL you can reproduce exactly from memory and are confident still exists - a publisher's page, a DOI, a newspaper archive, an encyclopedia article. Every URL is checked for real before it can reach a reader, so a guessed one is dropped and wasted. If you cannot recall anything solid for a category, write that the category is empty rather than filling it.`;
 
 export const WRITE_SYSTEM = `You write The Weekly Shelf: one famous book a week, summarised in depth for a reader who has not read it and may never read it, but wants to genuinely understand it.
 

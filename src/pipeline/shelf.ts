@@ -59,6 +59,31 @@ export function pickWriter(slug: string): Writer | undefined {
   return undefined;
 }
 
+async function freeze(shelfDate: string): Promise<void> {
+  await query(
+    `update shelf_editions set status = 'frozen', frozen_at = now() where shelf_date = $1`,
+    [shelfDate],
+  );
+}
+
+/**
+ * What a stored row reports back, so a banked piece answers like a fresh one.
+ * The date comes from the caller: `select *` hands back shelf_date as a pg
+ * Date, where every other path in this file deals in YYYY-MM-DD strings.
+ */
+function resultOf(shelfDate: string, row: ShelfRow, status: "draft" | "frozen"): BuildResult {
+  return {
+    shelfDate,
+    slug: row.slug,
+    provenance: row.provenance,
+    words: row.word_count,
+    links: row.context_links.length,
+    sources: row.sources.length,
+    dropped: row.links_dropped,
+    status,
+  };
+}
+
 export type BuildResult = {
   shelfDate: string;
   slug: string;
@@ -73,23 +98,27 @@ export type BuildResult = {
 /** Writes the week's piece and, with `freeze`, publishes it for good. */
 export async function buildShelf(
   shelfDate: string,
-  opts: { freeze?: boolean } = {},
+  opts: { freeze?: boolean; rebuild?: boolean } = {},
 ): Promise<BuildResult | undefined> {
   const existing = await one<ShelfRow>(`select * from shelf_editions where shelf_date = $1`, [
     shelfDate,
   ]);
   if (existing?.status === "frozen") {
     log.info(`shelf ${shelfDate} is already frozen (${existing.slug})`);
-    return {
-      shelfDate,
-      slug: existing.slug,
-      provenance: existing.provenance,
-      words: existing.word_count,
-      links: existing.context_links.length,
-      sources: existing.sources.length,
-      dropped: existing.links_dropped,
-      status: "frozen",
-    };
+    return resultOf(shelfDate, existing, "frozen");
+  }
+
+  // A draft is a piece that has already been written and is waiting for its
+  // date. The weekly job publishes it as it stands rather than paying for two
+  // more model calls to write it over again - which is what makes building
+  // weeks ahead worth doing. `rebuild` is how you throw one away on purpose.
+  if (existing && !opts.rebuild) {
+    if (opts.freeze) await freeze(shelfDate);
+    log.info(
+      `shelf ${shelfDate} was already written (${existing.slug}, ${existing.word_count} words) - ` +
+        (opts.freeze ? "frozen as it stands" : "left as a draft; pass --rebuild to write it again"),
+    );
+    return resultOf(shelfDate, existing, opts.freeze ? "frozen" : "draft");
   }
 
   if (!canWrite()) {
@@ -181,12 +210,7 @@ export async function buildShelf(
     ],
   );
 
-  if (opts.freeze) {
-    await query(
-      `update shelf_editions set status = 'frozen', frozen_at = now() where shelf_date = $1`,
-      [shelfDate],
-    );
-  }
+  if (opts.freeze) await freeze(shelfDate);
 
   log.info(
     `${shelfDate}  ${book.slug}  ${words} words, ${links.kept.length} links ` +
