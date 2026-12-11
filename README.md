@@ -182,7 +182,7 @@ product: the daily page is for reading, the cheatsheet is for looking up the
 thing you half-remember. `/concepts` redirects there, and `/concepts/<slug>`
 is still each unit's own page.
 
-## The Weekly Shelf
+## The Weekly Shelf (Not working)
 
 One famous book a week, summarised at length — 3500-4500 words on the argument,
 the evidence, the objections and what has changed since — published Friday
